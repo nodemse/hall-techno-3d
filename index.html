@@ -105,7 +105,7 @@ button.sm{min-height:32px;padding:4px 10px;font-size:13px}
     <div class="row" style="margin-top:14px"><button id="go" disabled>Commencer la visite</button><button class="ghost" id="goBR" disabled>Battle royale (solo)</button></div>
     <h2>Jouer à plusieurs</h2>
     <div class="mp"><input id="pseudo" maxlength="16" placeholder="Votre pseudo" autocomplete="off"><button class="ghost" id="mpHost">Créer une partie</button></div>
-    <div class="mp"><input id="code" maxlength="4" placeholder="Code (ex. K7QP)" autocomplete="off"><button class="ghost" id="mpJoin">Rejoindre</button></div>
+    <div class="mp"><input id="code" maxlength="5" placeholder="Code (ex. K7QPM)" autocomplete="off"><button class="ghost" id="mpJoin">Rejoindre</button></div>
     <p id="mpInfo" class="note">Une personne crée la partie et envoie le code ou le lien aux autres. Chacun clique ensuite sur « Commencer la visite ».</p>
   </div>
 </div>
@@ -121,7 +121,6 @@ button.sm{min-height:32px;padding:4px 10px;font-size:13px}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -447,7 +446,7 @@ function mpStartBR() {
 $('mpStart').addEventListener('click', mpStartBR);
 $('mpHost').addEventListener('click', netHost);
 $('mpJoin').addEventListener('click', netJoin);
-{ const h = location.hash.match(/^#partie-([A-Za-z0-9]{4})$/); if (h) { $('code').value = h[1].toUpperCase(); mpInfo('Vous avez été invité à la partie ' + h[1].toUpperCase() + ' : choisissez un pseudo puis « Rejoindre ».'); } }
+{ const h = location.hash.match(/^#partie-([A-Za-z0-9]{4,5})$/); if (h) { $('code').value = h[1].toUpperCase(); mpInfo('Vous avez été invité à la partie ' + h[1].toUpperCase() + ' : choisissez un pseudo puis « Rejoindre ».'); } }
 
 $('again').addEventListener('click', () => { $('end').hidden = true; if (br.multi) { if (net.host) mpStartBR(); else { toast('L\'hôte relancera la partie'); endBR(); home(); resume(); } } else startBR(); });
 $('free').addEventListener('click', () => { $('end').hidden = true; endBR(); home(); resume(); });
@@ -765,99 +764,99 @@ function brUpdate(dt) {
   $('kills').textContent = br.kills; checkWin();
 }
 let toastT = 0;
-// ================= MULTIJOUEUR (PeerJS, pair-a-pair, hote = relais) =================
+// ================= MULTIJOUEUR (Trystero : WebRTC pair-a-pair, signalisation via relais Nostr publics) =================
 const MPCOLS = [0x2e86de, 0xe67e22, 0x8e44ad, 0x16a085, 0xc0392b, 0xf1c40f, 0xe84393, 0x00b894];
-const net = {on: false, host: false, peer: null, conns: new Map(), id: null, code: '', name: '', roster: [], others: new Map(), sendT: 0};
+const net = {on: false, host: false, room: null, act: null, id: null, code: '', name: '', roster: [], others: new Map(), sendT: 0, wait: 0};
+const ICE = [{urls: 'stun:stun.l.google.com:19302'}, {urls: 'stun:stun1.l.google.com:19302'}, {urls: 'stun:stun.cloudflare.com:3478'}];
+const TURN = [{urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject'}];
+let libP = null;
+function lib() { return libP = libP || import('https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm'); }
 function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function shuffle(a, r) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-function genCode() { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 4; i++) s += A[Math.floor(Math.random() * A.length)]; return s; }
+function genCode() { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 5; i++) s += A[Math.floor(Math.random() * A.length)]; return s; }
 function pseudo() { const v = $('pseudo').value.trim().slice(0, 16); return v || 'Joueur ' + Math.floor(Math.random() * 90 + 10); }
 function mpInfo(html) { $('mpInfo').innerHTML = html; }
 function netErr(e) {
-  const t = e && e.type;
-  mpInfo(esc(t === 'peer-unavailable' ? 'Partie introuvable : vérifiez le code.' :
-    t === 'unavailable-id' ? 'Ce code est déjà pris, recommencez.' :
-    'Connexion impossible (' + (t || 'réseau') + '). Le multijoueur fonctionne sur la version GitHub, pas dans l\'aperçu claude.ai.'));
+  console.warn('multi', e);
+  mpInfo(esc('Connexion impossible : ' + ((e && (e.message || e.type)) || 'réseau') + '. Vérifiez votre connexion internet, puis réessayez.'));
   $('mpHost').disabled = false; $('mpJoin').disabled = false;
 }
-function netHost() {
-  if (typeof Peer === 'undefined') return netErr({type: 'bibliothèque bloquée'});
+async function openRoom(code) {
+  const {joinRoom} = await lib();
+  const room = joinRoom({appId: 'nodemse-hall-techno-3d', identity: 'none', rtcConfig: {iceServers: ICE}, turnConfig: TURN}, 'partie-' + code);
+  const act = room.makeAction('m');
+  net.room = room; net.act = act;
+  act.onMessage((m, ctx) => { try { onMsg(m, ctx.peerId); } catch (err) { console.warn(err); } });
+  room.onPeerJoin(ctx => { if (!net.host) act.send({t: 'hello', name: net.name}, {target: ctx.peerId}).catch(() => {}); });
+  room.onPeerLeave(ctx => dropPeer(ctx.peerId));
+  if (room.onError) room.onError(e => console.warn('room', e));
+  const self = await room.getSelf(); net.id = self.peerId || self.userId;
+}
+async function netHost() {
   net.name = pseudo(); net.code = genCode(); net.host = true;
   $('mpHost').disabled = true; $('mpJoin').disabled = true; mpInfo('Création de la partie…');
-  const peer = net.peer = new Peer('hallj-' + net.code.toLowerCase());
-  peer.on('open', id => {
-    net.id = id; net.on = true; net.roster = [{id, name: net.name, col: 0}];
-    const link = location.origin + location.pathname + '#partie-' + net.code;
-    mpInfo(`Code de la partie : <b class="code">${net.code}</b><br>Envoyez ce lien à vos amis : <span class="lnk">${esc(link)}</span> <button class="ghost sm" id="cp">Copier</button>`);
-    $('cp').onclick = () => { try { navigator.clipboard.writeText(link).then(() => toast('Lien copié'), () => {}); } catch (e) {} };
-    syncRoster();
-  });
-  peer.on('connection', c => {
-    c.on('open', () => net.conns.set(c.peer, c));
-    c.on('data', m => onMsg(m, c.peer));
-    c.on('close', () => dropPeer(c.peer));
-  });
-  peer.on('error', netErr);
+  try { await openRoom(net.code); } catch (e) { return netErr(e); }
+  net.on = true; net.roster = [{id: net.id, name: net.name, col: 0}];
+  const link = location.origin + location.pathname + '#partie-' + net.code;
+  mpInfo(`Code de la partie : <b class="code">${net.code}</b><br>Envoyez ce lien à vos amis : <span class="lnk">${esc(link)}</span> <button class="ghost sm" id="cp">Copier</button>`);
+  $('cp').onclick = () => { try { navigator.clipboard.writeText(link).then(() => toast('Lien copié'), () => {}); } catch (e) {} };
+  syncRoster();
 }
-function netJoin() {
-  if (typeof Peer === 'undefined') return netErr({type: 'bibliothèque bloquée'});
+async function netJoin() {
   const code = $('code').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length < 4) { mpInfo('Entrez le code à 4 caractères donné par l\'hôte.'); return; }
+  if (code.length < 4) { mpInfo('Entrez le code donné par l\'hôte.'); return; }
   net.name = pseudo(); net.code = code; net.host = false;
-  $('mpHost').disabled = true; $('mpJoin').disabled = true; mpInfo('Connexion à la partie ' + esc(code) + '…');
-  const peer = net.peer = new Peer();
-  peer.on('open', id => {
-    net.id = id;
-    const c = peer.connect('hallj-' + code.toLowerCase(), {reliable: true});
-    c.on('open', () => { net.conns.set('host', c); net.on = true; c.send({t: 'hello', name: net.name}); mpInfo('Connecté à la partie <b class="code">' + esc(code) + '</b>. Attendez que l\'hôte lance le battle royale, ou visitez librement.'); });
-    c.on('data', m => onMsg(m, 'host'));
-    c.on('close', () => { toast('Connexion à l\'hôte perdue'); netReset(); });
-  });
-  peer.on('error', netErr);
+  $('mpHost').disabled = true; $('mpJoin').disabled = true; mpInfo('Recherche de la partie ' + esc(code) + '… (jusqu\'à 20 secondes)');
+  try { await openRoom(code); } catch (e) { return netErr(e); }
+  net.on = true;
+  clearTimeout(net.wait);
+  net.wait = setTimeout(() => { if (!net.roster.length) mpInfo('Toujours aucune réponse de la partie ' + esc(code) + '. Vérifiez le code et que l\'hôte a bien la page ouverte au premier plan ; la recherche continue…'); }, 20000);
 }
 function netReset() {
   for (const o of net.others.values()) { scene.remove(o.g); scene.remove(o.car.g); }
-  net.others.clear(); net.conns.clear(); net.on = false; net.roster = [];
-  try { net.peer && net.peer.destroy(); } catch (e) {}
+  net.others.clear(); net.on = false; net.roster = [];
+  try { net.room && net.room.leave(); } catch (e) {}
+  net.room = net.act = null;
   $('mpHost').disabled = false; $('mpJoin').disabled = false; plist();
 }
-function send(m) {
-  if (!net.on) return;
-  if (net.host) { for (const c of net.conns.values()) if (c.open) c.send(m); }
-  else { const c = net.conns.get('host'); if (c && c.open) c.send(m); }
-}
-function relay(m, except) { for (const [id, c] of net.conns) if (id !== except && c.open) c.send(m); }
-function sendTo(id, m) {
-  if (net.host) { if (id === net.id) onMsg(m, id); else { const c = net.conns.get(id); if (c && c.open) c.send(m); } }
-  else send({t: 'to', to: id, m});
-}
-function syncRoster() { if (net.host) { relay({t: 'roster', roster: net.roster}); applyRoster(net.roster); } }
+function send(m) { if (net.act) net.act.send(m).catch(() => {}); }
+function relay(m) { send(m); }
+function sendTo(id, m) { if (id === net.id) onMsg(m, id); else if (net.act) net.act.send(m, {target: id}).catch(() => {}); }
+function syncRoster() { if (net.host) { send({t: 'roster', roster: net.roster}); applyRoster(net.roster); } }
 function dropPeer(id) {
-  net.conns.delete(id);
-  const p = net.roster.find(r => r.id === id); if (p) feed(`${p.name} a quitté la partie`);
-  net.roster = net.roster.filter(r => r.id !== id); syncRoster();
+  const p = net.roster.find(r => r.id === id);
+  if (!p) return;
+  if (!net.host && net.roster[0] && net.roster[0].id === id) { toast('L\'hôte a quitté la partie'); feed('L\'hôte a quitté la partie'); }
+  else feed(`${p.name} a quitté la partie`);
+  net.roster = net.roster.filter(r => r.id !== id);
+  if (net.host) syncRoster(); else applyRoster(net.roster);
+  checkWin();
 }
 function nameOf(id) { const r = net.roster.find(x => x.id === id); return r ? r.name : 'Joueur'; }
 function onMsg(m, from) {
-  if (net.host) {
-    if (m.t === 'hello') {
+  if (!m || typeof m !== 'object') return;
+  if (m.t === 'hello') {
+    if (!net.host) return;
+    if (!net.roster.some(r => r.id === from)) {
       const used = new Set(net.roster.map(r => r.col)); let col = 0; while (used.has(col)) col++;
-      net.roster.push({id: from, name: String(m.name).slice(0, 16), col}); feed(`${String(m.name).slice(0, 16)} a rejoint la partie`); syncRoster(); return;
+      net.roster.push({id: from, name: String(m.name).slice(0, 16), col}); feed(`${String(m.name).slice(0, 16)} a rejoint la partie`);
     }
-    if (m.t === 'st') { m.id = from; relay(m, from); }
-    if (m.t === 'to') { m.m.by = from; if (m.to === net.id) onMsg(m.m, from); else { const c = net.conns.get(m.to); if (c && c.open) c.send(m.m); } return; }
-    if (m.t === 'dead' || m.t === 'pick') { m.id = m.id || from; relay(m, from); }
+    syncRoster(); return;
   }
-  if (m.t === 'roster') applyRoster(m.roster);
-  else if (m.t === 'st') {
-    const o = net.others.get(m.id); if (!o) return;
+  if (m.t === 'roster') {
+    const first = !net.roster.length; applyRoster(m.roster);
+    if (first && !net.host) { clearTimeout(net.wait); mpInfo('Connecté à la partie <b class="code">' + esc(net.code) + '</b>. Cliquez sur « Commencer la visite » ; l\'hôte lancera le battle royale.'); }
+    return;
+  }
+  if (m.t === 'st') {
+    const o = net.others.get(from); if (!o) return;
     o.tx = m.x; o.ty = m.y; o.tz = m.z; o.yaw = m.yaw; o.ci = m.ci; o.inbr = m.inbr; o.hp = m.hp;
     o.car.tx = m.cx; o.car.ty = m.cy; o.car.tz = m.cz; o.car.h = m.ch; o.seen = true;
   }
-  else if (m.t === 'hit') { if (br.on && br.multi && !br.over && !br.dead) { hurt(m.dmg, nameOf(m.by || from)); if (m.head) toast('Touché à la tête !'); } }
-  else if (m.t === 'dead') { const o = net.others.get(m.id); if (o) o.inbr = false; feed(`${nameOf(m.id)} éliminé par ${m.byName} · reste ${alive()}`); checkWin(); }
+  else if (m.t === 'hit') { if (br.on && br.multi && !br.over && !br.dead) { hurt(m.dmg, nameOf(from)); if (m.head) toast('Touché à la tête !'); } }
+  else if (m.t === 'dead') { const o = net.others.get(from); if (o) o.inbr = false; feed(`${nameOf(from)} éliminé par ${String(m.byName).slice(0, 20)} · reste ${alive()}`); checkWin(); }
   else if (m.t === 'pick') { const p = br.picks[m.i]; if (p) p.m.visible = false; }
-  else if (m.t === 'start') { startBR({multi: true, seed: m.seed, order: m.order}); }
+  else if (m.t === 'start') { if (net.roster[0] && from === net.roster[0].id) startBR({multi: true, seed: m.seed, order: m.order}); }
 }
 function applyRoster(r) {
   net.roster = r;
@@ -890,7 +889,7 @@ function netUpdate(dt) {
     net.sendT = 1 / 15;
     const m = {t: 'st', x: +P.x.toFixed(2), y: +P.y.toFixed(2), z: +P.z.toFixed(2), yaw: +yaw.toFixed(3), ci: car.in,
       cx: +car.x.toFixed(2), cy: +car.y.toFixed(2), cz: +car.z.toFixed(2), ch: +car.h.toFixed(3), inbr: br.on && br.multi && !br.dead, hp: Math.ceil(br.hp)};
-    if (net.host) { m.id = net.id; relay(m); } else send(m);
+    send(m);
   }
   const k = 1 - Math.exp(-dt * 12);
   for (const o of net.others.values()) {
