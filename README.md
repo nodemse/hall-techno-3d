@@ -11,8 +11,8 @@ Visite à la première personne du Hall Technologique (bâtiment J, Pôle univer
 2. Elle envoie le lien (ou le code à 4 caractères) aux autres, qui cliquent **Rejoindre**.
 3. Tout le monde clique **Commencer la visite**. L'hôte lance le battle royale depuis le menu (Échap).
 
-Le multijoueur est pair-à-pair (WebRTC via Trystero, signalisation par relais Nostr publics) : aucun serveur à héberger. Certains réseaux d'entreprise ou d'école bloquent le WebRTC ; dans ce cas, essayez en 4G ou depuis chez vous.
+Le multijoueur fait transiter les messages par deux serveurs MQTT publics (HiveMQ et EMQX) en parallèle : aucun serveur à héberger, et ça passe en 4G comme sur une box. Certains réseaux très filtrés (école, entreprise) peuvent bloquer ces serveurs.
 
 ## Fichiers
-- `index.html` : la visite (three.js r128, Trystero 0.27 depuis CDN)
+- `index.html` : la visite (three.js r128, mqtt.js 5.10 depuis CDN)
 - `geo.json` / `geo.txt` : géométrie exportée de Revit (coordonnées 16 bits en base64)
